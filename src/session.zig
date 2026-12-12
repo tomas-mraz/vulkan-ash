@@ -1,4 +1,5 @@
 const std = @import("std");
+const root = @import("root");
 const vk = @import("vulkan");
 
 const Allocator = std.mem.Allocator;
@@ -32,7 +33,14 @@ pub const SessionOptions = struct {
 };
 
 const hitch_threshold_ns: u64 = 20 * std.time.ns_per_ms;
-const hitch_diagnostics_enabled: bool = true;
+
+/// Debug log of microstutter, first seen on GNOME: a message with the duration of
+/// the frame stages for every frame over 20 ms (`hitch_threshold_ns`). On a
+/// display slower than 50 Hz that is every frame. gem uses the switch too.
+///
+/// Off by default; an application turns it on with
+/// `pub const ash_log_microstutter = true;` in its root source file.
+pub const log_microstutter: bool = if (@hasDecl(root, "ash_log_microstutter")) root.ash_log_microstutter else false;
 
 const FrameStageTimes = struct {
     pump_ns: u64 = 0,
@@ -124,7 +132,7 @@ pub const Session = struct {
             };
 
             self.stages.total_ns = self.now() -% iter_start_ns;
-            if (hitch_diagnostics_enabled and self.stages.total_ns > hitch_threshold_ns) {
+            if (log_microstutter and self.stages.total_ns > hitch_threshold_ns) {
                 std.log.warn(
                     "session frame stages [ms]: total={d:.2} pump={d:.2} wait={d:.2} record={d:.2} submit={d:.2} present={d:.2} acquire={d:.2}",
                     .{

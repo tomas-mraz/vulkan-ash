@@ -21,6 +21,7 @@ pub const Frame = @import("session.zig").Frame;
 pub const Orientation = @import("session.zig").Orientation;
 pub const Session = @import("session.zig").Session;
 pub const SessionOptions = @import("session.zig").SessionOptions;
+pub const log_microstutter = @import("session.zig").log_microstutter;
 pub const SwapImage = @import("swapchain.zig").SwapImage;
 pub const Swapchain = @import("swapchain.zig").Swapchain;
 pub const SwapchainOptions = @import("swapchain.zig").SwapchainOptions;
