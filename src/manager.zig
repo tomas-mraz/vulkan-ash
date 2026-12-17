@@ -27,7 +27,14 @@ pub const DeviceOptions = struct {
     device_extensions: []const [*:0]const u8 = &.{},
     p_next_chain: ?*const anyopaque = null,
     enabled_features: ?*const vk.PhysicalDeviceFeatures = null,
+    /// The lowest Vulkan version the loader and the GPU must have; a GPU with
+    /// a lower one is not picked.
     api_version: u32 = vk.makeApiVersion(0, 1, 0, 0).toU32(),
+    /// The highest version the instance asks for: it gets the version of the
+    /// loader up to this one (a loader of 1.0 gets 1.0, it may refuse more).
+    /// The GPU may use the lower of this one and its own (`Manager.device_api_version`).
+    /// The default is the version of the Vulkan headers of the bindings.
+    max_api_version: u32 = vk.HEADER_VERSION_COMPLETE.toU32(),
 };
 
 pub const InstanceProcAddr = *const fn (instance: ?vk.Instance, proc_name: [*:0]const u8) vk.PfnVoidFunction;
@@ -58,17 +65,21 @@ pub const Manager = struct {
     debug_messenger: vk.DebugUtilsMessengerEXT = .null,
     instance_wrapper: ?*InstanceWrapper = null,
     device_wrapper: ?*DeviceWrapper = null,
+    /// The version the instance was created with, see `DeviceOptions.max_api_version`.
     api_version: u32 = vk.makeApiVersion(0, 1, 0, 0).toU32(),
+    /// What the GPU may use: the lower of `api_version` and the version of the GPU.
+    device_api_version: u32 = vk.makeApiVersion(0, 1, 0, 0).toU32(),
 
     pub fn init(allocator: Allocator, app_name: [*:0]const u8, options: InitOptions) !Manager {
         var self = Manager{
             .allocator = allocator,
             .base = BaseWrapper.load(options.instance_proc_addr),
-            .api_version = options.device.api_version,
         };
         errdefer self.destroy();
 
-        try requireInstanceApiVersion(&self.base, self.api_version);
+        const min_api_version = options.device.api_version;
+        try requireInstanceApiVersion(&self.base, min_api_version);
+        self.api_version = instanceApiVersion(&self.base, min_api_version, options.device.max_api_version);
 
         var instance_extensions = ArrayList([*:0]const u8).empty;
         defer instance_extensions.deinit(allocator);
@@ -134,9 +145,10 @@ pub const Manager = struct {
             self.surface = try factory.callback(factory.context, self.instance.?);
         }
 
-        const selection = try pickPhysicalDevice(self.instance.?, allocator, self.surface, self.api_version);
+        const selection = try pickPhysicalDevice(self.instance.?, allocator, self.surface, min_api_version);
         self.gpu = selection.handle;
         self.properties = self.instance.?.getPhysicalDeviceProperties(self.gpu.?);
+        self.device_api_version = @min(self.api_version, self.properties.api_version);
         self.memory_properties = self.instance.?.getPhysicalDeviceMemoryProperties(self.gpu.?);
 
         var device_extensions = ArrayList([*:0]const u8).empty;
@@ -296,11 +308,28 @@ pub fn newExtentSize(width: usize, height: usize) vk.Extent2D {
     };
 }
 
+/// The version to create the instance with: that of the loader, at most
+/// `max_version` and at least `min_version` (`requireInstanceApiVersion` has
+/// checked the loader). Only loaders of 1.1 and later must accept any version,
+/// one of 1.0 (it has no vkEnumerateInstanceVersion) gets 1.0.
+fn instanceApiVersion(base: *const BaseWrapper, min_version: u32, max_version: u32) u32 {
+    const loader = loaderApiVersion(base);
+    if (loader < vk.API_VERSION_1_1.toU32()) return @max(vk.API_VERSION_1_0.toU32(), min_version);
+    return @max(min_version, @min(loader, max_version));
+}
+
+/// The Vulkan version of the loader. One of 1.0 has no
+/// vkEnumerateInstanceVersion, the wrapper would call a null pointer.
+pub fn loaderApiVersion(base: *const BaseWrapper) u32 {
+    if (base.dispatch.vkEnumerateInstanceVersion == null) return vk.API_VERSION_1_0.toU32();
+    return base.enumerateInstanceVersion() catch vk.API_VERSION_1_0.toU32();
+}
+
 pub fn requireInstanceApiVersion(base: *const BaseWrapper, min_version: u32) !void {
     if (min_version == 0) {
         return;
     }
-    const actual = base.enumerateInstanceVersion() catch vk.API_VERSION_1_0.toU32();
+    const actual = loaderApiVersion(base);
     if (actual < min_version) {
         std.log.err("required Vulkan API version {}.{}.{}, loader reports {}.{}.{}", .{
             apiVersionMajor(min_version),

@@ -32,6 +32,7 @@ pub const createTextureFromFile = @import("image_resource.zig").createTextureFro
 pub const createTextureFromRgba = @import("image_resource.zig").createTextureFromRgba;
 pub const newExtentSize = @import("manager.zig").newExtentSize;
 pub const requireInstanceApiVersion = @import("manager.zig").requireInstanceApiVersion;
+pub const loaderApiVersion = @import("manager.zig").loaderApiVersion;
 pub const setDebug = @import("manager.zig").setDebug;
 pub const setValidations = @import("manager.zig").setValidations;
 
