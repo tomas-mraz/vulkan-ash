@@ -53,7 +53,7 @@ pub const Swapchain = struct {
         extent: vk.Extent2D,
         opts: SwapchainOptions,
     ) !Swapchain {
-        return try initRecycle(manager, allocator, extent, .null, opts);
+        return try create(manager, allocator, extent, opts);
     }
 
     pub fn deinit(self: Swapchain) void {
@@ -67,19 +67,20 @@ pub const Swapchain = struct {
     pub fn recreate(self: *Swapchain, new_extent: vk.Extent2D) !void {
         const manager = self.manager;
         const allocator = self.allocator;
-        const old_handle = self.handle;
+        const opts = self.opts;
 
         try manager.device.?.queueWaitIdle(manager.present_queue.handle.?);
-        self.deinitExceptSwapchain();
-
-        self.handle = .null;
-        self.* = initRecycle(manager, allocator, new_extent, old_handle, self.opts) catch |err| switch (err) {
-            error.SwapchainCreationFailed => {
-                manager.device.?.destroySwapchainKHR(old_handle, null);
-                return err;
-            },
-            else => return err,
-        };
+        // A failed attempt before has released everything already.
+        if (self.handle != .null) {
+            self.deinitExceptSwapchain();
+            // The old swapchain goes before the new one is created and is not
+            // passed as old_swapchain: with it, AMD on Windows makes the first
+            // acquire of every new image wait about 2 s. Nothing is lost, the
+            // device is idle and the session holds no image between frames.
+            manager.device.?.destroySwapchainKHR(self.handle, null);
+            self.handle = .null;
+        }
+        self.* = try create(manager, allocator, new_extent, opts);
     }
 
     pub fn waitForAllFences(self: Swapchain) !void {
@@ -88,6 +89,9 @@ pub const Swapchain = struct {
         }
     }
 
+    /// Acquires the image for the next frame. Call it right before drawing and
+    /// present the image (`present` or `queuePresentKHR`): an image held while
+    /// the swapchain is rebuilt makes some drivers wait for it.
     pub fn acquireNext(self: *Swapchain) !PresentState {
         const device = self.manager.device orelse return error.DeviceNotInitialized;
         const result = try device.acquireNextImageKHR(
@@ -107,6 +111,7 @@ pub const Swapchain = struct {
         };
     }
 
+    /// Submits `cmdbuf` for the image of `acquireNext` and presents it.
     pub fn present(self: *Swapchain, cmdbuf: vk.CommandBuffer) !PresentState {
         const current = &self.swap_images[self.image_index];
         try current.waitForFence(self.manager);
@@ -123,7 +128,7 @@ pub const Swapchain = struct {
             .p_signal_semaphores = @ptrCast(&current.render_finished),
         }}, current.frame_fence);
 
-        _ = try self.manager.device.?.queuePresentKHR(self.manager.present_queue.handle.?, &.{
+        const result = try self.manager.device.?.queuePresentKHR(self.manager.present_queue.handle.?, &.{
             .wait_semaphore_count = 1,
             .p_wait_semaphores = @ptrCast(&current.render_finished),
             .swapchain_count = 1,
@@ -131,28 +136,17 @@ pub const Swapchain = struct {
             .p_image_indices = @ptrCast(&self.image_index),
         });
 
-        const result = try self.manager.device.?.acquireNextImageKHR(
-            self.handle,
-            std.math.maxInt(u64),
-            self.next_image_acquired,
-            .null,
-        );
-
-        std.mem.swap(vk.Semaphore, &self.swap_images[result.image_index].image_acquired, &self.next_image_acquired);
-        self.image_index = result.image_index;
-
-        return switch (result.result) {
+        return switch (result) {
             .success => .optimal,
             .suboptimal_khr => .suboptimal,
             else => unreachable,
         };
     }
 
-    fn initRecycle(
+    fn create(
         manager: *const Manager,
         allocator: Allocator,
         extent: vk.Extent2D,
-        old_handle: vk.SwapchainKHR,
         opts: SwapchainOptions,
     ) !Swapchain {
         const instance = manager.instance orelse return error.InstanceNotInitialized;
@@ -167,10 +161,12 @@ pub const Swapchain = struct {
         const surface_format = try findSurfaceFormat(instance, manager.gpu.?, manager.surface, allocator);
         const present_mode = try findPresentMode(instance, manager.gpu.?, manager.surface, allocator, opts.present_mode);
 
-        // One image is being displayed by the compositor, one is queued and one is
-        // being rendered into; the fourth gives the loop slack, so a late frame
-        // does not turn into an acquire that blocks until the next vblank.
-        var image_count = capabilities.min_image_count + 2;
+        // Mailbox: one image is being displayed by the compositor, one is queued
+        // and one is being rendered into; the fourth gives the loop slack, so a
+        // late frame does not turn into an acquire that blocks until the next
+        // vblank. FIFO shows every queued image, there each extra one is a frame
+        // more of latency: one above the minimum is enough.
+        var image_count = capabilities.min_image_count + @as(u32, if (present_mode == .fifo_khr) 1 else 2);
         if (capabilities.max_image_count > 0) {
             image_count = @min(image_count, capabilities.max_image_count);
         }
@@ -196,15 +192,11 @@ pub const Swapchain = struct {
             .composite_alpha = .{ .opaque_khr = true },
             .present_mode = present_mode,
             .clipped = .true,
-            .old_swapchain = old_handle,
+            .old_swapchain = .null,
         }, null) catch {
             return error.SwapchainCreationFailed;
         };
         errdefer device.destroySwapchainKHR(handle, null);
-
-        if (old_handle != .null) {
-            device.destroySwapchainKHR(old_handle, null);
-        }
 
         const swap_images = try initSwapchainImages(manager, handle, surface_format.format, allocator);
         errdefer {
@@ -214,15 +206,9 @@ pub const Swapchain = struct {
             allocator.free(swap_images);
         }
 
-        var next_image_acquired = try device.createSemaphore(&.{}, null);
+        const next_image_acquired = try device.createSemaphore(&.{}, null);
         errdefer device.destroySemaphore(next_image_acquired, null);
 
-        const result = try device.acquireNextImageKHR(handle, std.math.maxInt(u64), next_image_acquired, .null);
-        if (result.result == .not_ready or result.result == .timeout) {
-            return error.ImageAcquireFailed;
-        }
-
-        std.mem.swap(vk.Semaphore, &swap_images[result.image_index].image_acquired, &next_image_acquired);
         return .{
             .manager = manager,
             .allocator = allocator,
@@ -231,7 +217,7 @@ pub const Swapchain = struct {
             .pre_transform = capabilities.current_transform,
             .handle = handle,
             .swap_images = swap_images,
-            .image_index = result.image_index,
+            .image_index = 0,
             .next_image_acquired = next_image_acquired,
             .opts = opts,
         };

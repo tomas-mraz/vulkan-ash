@@ -316,12 +316,26 @@ pub const Session = struct {
         const manager = &self.manager.?;
         const device = manager.device.?;
         const swapchain = &self.swapchain.?;
+
+        // The image is acquired only now, not ahead after the previous present:
+        // between frames the swapchain then holds no image, so it can be
+        // rebuilt (above) without one that was never presented.
+        // A suboptimal image is still drawn, its present asks for the rebuild.
+        const acquire_start = self.now();
+        _ = swapchain.acquireNext() catch |err| switch (err) {
+            error.OutOfDateKHR => {
+                self.needs_recreate = true;
+                return;
+            },
+            else => return err,
+        };
+        self.stages.acquire_ns = self.now() -% acquire_start;
+
         const image_index = swapchain.image_index;
         const swap_image = &swapchain.swap_images[image_index];
 
         // Wait for previous use of this image to finish before reusing its
-        // command buffer and signaling its fence again. CPU work for the
-        // next frame can already be in flight on a different image.
+        // command buffer and signaling its fence again.
         const wait_start = self.now();
         _ = try device.waitForFences(&.{swap_image.frame_fence}, .true, std.math.maxInt(u64));
         try device.resetFences(&.{swap_image.frame_fence});
@@ -374,19 +388,6 @@ pub const Session = struct {
             self.needs_recreate = true;
         }
         self.stages.present_ns = self.now() -% present_start;
-
-        // Acquire next image now so the next frame already has a valid
-        // image_index plus a semaphore that will be signaled when the image
-        // is presentable. Lets the CPU prepare frame N+1 in parallel with
-        // GPU work on frame N.
-        const acquire_start = self.now();
-        _ = swapchain.acquireNext() catch |err| switch (err) {
-            error.OutOfDateKHR => {
-                self.needs_recreate = true;
-            },
-            else => return err,
-        };
-        self.stages.acquire_ns = self.now() -% acquire_start;
     }
 
     fn nsToMs(ns: u64) f64 {

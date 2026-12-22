@@ -14,7 +14,7 @@ Aktuální první iterace obsahuje knihovní projekt `ash` a základní typ `Man
 
 Použité závislosti:
 
-- `https://github.com/Snektron/vulkan-zig` (větev `zig-0.17-compat`)
+- `https://github.com/tomas-mraz/vulkan-zig` (větev `zig-0.17-compat`)
 - `https://github.com/castholm/SDL` (SDL3 kompilované ze zdrojáků, jen desktop)
 - `https://github.com/zigimg/zigimg.git`
 
@@ -25,4 +25,4 @@ Použité závislosti:
   - https://github.com/castholm/SDL.git
 
 - vulkan-zig Vulkan API binding
-  - https://github.com/Snektron/vulkan-zig.git (branch `zig-0.17-compat`)
+  - https://github.com/tomas-mraz/vulkan-zig.git (branch `zig-0.17-compat`)

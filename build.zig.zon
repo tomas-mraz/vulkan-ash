@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .vulkan_zig = .{
-            .url = "git+https://github.com/Snektron/vulkan-zig.git#1fa628fd49d89468241c2cab14bad41a312e79fc",
-            .hash = "vulkan-0.0.0-r7Ytxy2BAwCPqBJUCXp6XXMwWqFD3DNrMLWWQvRRSXOC",
+            .url = "git+https://github.com/tomas-mraz/vulkan-zig.git#8150befe39d0e0dd149b3a7c96717a6be67dad76",
+            .hash = "vulkan-0.0.0-r7YtxwiKAwDRTWdjvcC14q0GsFNRPs6Gj5rnb9xSbAMp",
         },
         .zigimg = .{
             .url = "git+https://github.com/zigimg/zigimg.git#083d0304840a3f5fd547c2e2005148a18886c401",
